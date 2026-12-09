@@ -40,11 +40,26 @@ def sub_path(tmp_path, monkeypatch):
 # hermes auth add qwen-subscription
 # ---------------------------------------------------------------------------
 
-def test_add_reuses_existing_cli_login(sub_path, tmp_path):
+def test_add_registers_independent_account_without_reusing_cli_login(sub_path, tmp_path, monkeypatch):
+    # `hermes auth add` mints a NEW account via a fresh device flow; it never reuses the CLI
+    # singleton, so a second account can be registered beside the first.
     _write_creds(tmp_path)
-    creds = ac._qwen_subscription_login(argparse_namespace())
-    assert creds["api_key"] == "wiring-at"
-    assert creds["source"] == "qwen-cli-subscription"
+    before = sub_path.read_bytes()
+    calls = []
+
+    def fake_device_login(**kwargs):
+        calls.append(kwargs)
+        return {"provider": "qwen-subscription", "base_url": QWEN_SUBSCRIPTION_BASE_URL,
+                "api_key": "device-at", "refresh_token": "device-rt", "source": "device_code",
+                "expires_at_ms": int((time.time() + 3600) * 1000), "auth_file": str(sub_path)}
+
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login", fake_device_login)
+    creds = ac._qwen_subscription_login(argparse_namespace(no_browser=True))
+    assert creds["api_key"] == "device-at"
+    assert creds["source"] == "device_code"
+    assert calls and calls[0]["write_shared_file"] is False
+    # The shared CLI singleton is left exactly as it was.
+    assert sub_path.read_bytes() == before
     assert auth_mod.get_active_provider() == "qwen-subscription"
 
 
@@ -54,29 +69,33 @@ def test_add_without_login_runs_device_flow(sub_path, monkeypatch):
     def fake_device_login(**kwargs):
         calls.append(kwargs)
         return {"provider": "qwen-subscription", "base_url": QWEN_SUBSCRIPTION_BASE_URL,
-                "api_key": "device-at", "source": "device_code",
+                "api_key": "device-at", "refresh_token": "device-rt", "source": "device_code",
                 "expires_at_ms": int((time.time() + 3600) * 1000), "auth_file": str(sub_path)}
 
     monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login", fake_device_login)
     creds = ac._qwen_subscription_login(argparse_namespace(no_browser=True, timeout=7))
-    assert calls == [{"timeout_seconds": 7.0, "open_browser": False}]
+    assert calls == [{"timeout_seconds": 7.0, "open_browser": False, "write_shared_file": False}]
     assert creds["api_key"] == "device-at"
     assert auth_mod.get_active_provider() == "qwen-subscription"
 
 
-def test_add_does_not_mask_refresh_failures_with_a_new_login(sub_path, tmp_path, monkeypatch):
+def test_add_does_not_read_or_refresh_the_cli_singleton(sub_path, tmp_path, monkeypatch):
+    # The independent add path never resolves/refreshes the shared singleton: a singleton refresh
+    # failure cannot be masked by a new login because the singleton is not consulted at all.
     _write_creds(tmp_path)
+    resolve_calls = []
 
     def boom(**kwargs):
+        resolve_calls.append(kwargs)
         raise auth_mod.AuthError("refresh exploded", provider="qwen-subscription", code="qwen_subscription_refresh_failed")
 
     monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials", boom)
-    device_called = []
     monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login",
-                        lambda **kw: device_called.append(kw))
-    with pytest.raises(auth_mod.AuthError):
-        ac._qwen_subscription_login(argparse_namespace())
-    assert device_called == []
+                        lambda **kw: {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "api_key": "device-at",
+                                      "refresh_token": "device-rt", "source": "device_code"})
+    creds = ac._qwen_subscription_login(argparse_namespace())
+    assert creds["api_key"] == "device-at"
+    assert resolve_calls == []
 
 
 def test_add_spec_source_and_fields():
@@ -84,8 +103,9 @@ def test_add_spec_source_and_fields():
     assert spec.login is ac._qwen_subscription_login
     assert spec.source({"source": "device_code"}) == "manual:device_code"
     assert spec.source({"source": "qwen-cli-subscription"}) == "manual:qwen-cli-subscription"
-    fields = spec.fields({"base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123}, "qwen-subscription")
-    assert fields == {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123}
+    fields = spec.fields({"base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123,
+                          "refresh_token": "rt-1"}, "qwen-subscription")
+    assert fields == {"refresh_token": "rt-1", "base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123}
     assert "qwen-subscription" in ac._OAUTH_CAPABLE_PROVIDERS
 
 
@@ -103,7 +123,7 @@ def test_model_flow_logged_in_uses_cached_models(sub_path, tmp_path, monkeypatch
     from hermes_cli import model_setup_flows as flows
 
     monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
-    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title, **_kw: "use")
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: None)
     picked = {}
     monkeypatch.setattr("hermes_cli.auth._prompt_model_selection",
@@ -147,7 +167,7 @@ def test_model_flow_refresh_failure_stops(sub_path, tmp_path, monkeypatch, capsy
     from hermes_cli import model_setup_flows as flows
 
     monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
-    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title, **_kw: "use")
 
     def boom(**kwargs):
         raise auth_mod.AuthError("Qwen Plus refresh rejected.", provider="qwen-subscription",

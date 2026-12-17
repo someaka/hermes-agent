@@ -120,6 +120,7 @@ __all__ = [
     "_normalize_custom_pool_name",
     "_normalize_error_context",
     "_normalize_pool_priorities",
+    "_seed_from_singletons",
     "_parse_absolute_timestamp",
     "_pool_keys_for_custom_entry",
     "_pool_owner_lock",

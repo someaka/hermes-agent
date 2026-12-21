@@ -136,7 +136,6 @@ __all__ = [
     "label_from_token",
     "list_custom_pool_providers",
     "load_pool",
-    "_seed_from_singletons",
     "model_cooldown_until",
     "persist_pool_entries",
     "read_credential_pool",

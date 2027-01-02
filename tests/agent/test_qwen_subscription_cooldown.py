@@ -167,6 +167,7 @@ def _drive_handle_api_error(retry, *, sleeper):
     classified = SimpleNamespace(
         reason=SimpleNamespace(value="unauthorized"), status_code=401, retryable=False,
         should_compress=False, should_rotate_credential=False, should_fallback=False,
+        error_context={},
     )
     err = _Err("invalid api key")
     with (
